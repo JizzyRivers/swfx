@@ -1,0 +1,25 @@
+run 200
+shot test/w_intro.png
+run 100
+click 405 258
+run 800
+shot test/w_menu.png
+click 765 132
+run 150
+click 535 343
+run 400
+shot test/w_game.png
+click 300 250
+run 12
+click 300 250
+run 12
+click 300 250
+run 12
+click 300 250
+run 12
+click 300 250
+run 12
+click 300 250
+run 12
+shot test/w_shoot.png
+quit

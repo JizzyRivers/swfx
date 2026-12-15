@@ -1,0 +1,8 @@
+run 300
+click 405 258
+run 800
+click 765 132
+run 150
+click 535 343
+run 250
+mouse 300 250 0

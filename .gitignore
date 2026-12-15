@@ -1,0 +1,40 @@
+# games and other people's content never go in here
+*.swf
+*.SWF
+library/
+test/*
+!test/win.txt
+data/game.swf
+
+# build output and local settings
+out/
+pc/obj/
+pc/*.exe
+pc/*.exp
+pc/*.lib
+pc/fix_*.py
+pc/unwrap_d3dx.py
+/swfx.exe
+/swfx.exp
+/swfx.lib
+/swfx.pdb
+/swfx.ini
+*.pdb
+*.log
+dist/
+__pycache__/
+
+# my own server scripts
+tools/start_*.sh
+
+# parts of gameswf this project does not use
+gameswf/*
+!gameswf/base/
+!gameswf/gameswf/
+!gameswf/CMakeLists.txt
+!gameswf/COPYRIGHT
+!gameswf/README.md
+!gameswf/compatibility_include.h
+gameswf/gameswf/extensions/
+gameswf/gameswf/plugins/
+gameswf/gameswf/samples/
