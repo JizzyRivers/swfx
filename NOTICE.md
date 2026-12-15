@@ -4,8 +4,11 @@ SwfX is free software under the GNU General Public License, version 3. See [LICE
 The source for every release is at https://github.com/JizzyRivers/swfx.
 
 ## Nexgen Redux
-This is released as a Nexgen Redux cook, with Team Resurgent's OK. Nexgen Redux is by Team Resurgent: EqUiNoX,
-HoRnEyDvL and RetroMura (https://github.com/Team-Resurgent/NexgenRedux). SwfX does not contain Nexgen Redux code.
+SwfX is built on the Nexgen Redux engine by Team Resurgent: EqUiNoX, HoRnEyDvL and RetroMura
+(https://github.com/Team-Resurgent/NexgenRedux, the `nexgen/` submodule, at commit 94f7398). It is **modified** by
+`native/nexgen.patch`: a hook for native script functions and no per-frame vertex limit on Direct3D 11. The engine and the
+libraries it brings keep their own terms (in `nexgen/engine/third_party/`, and in `licenses/` in the release zip).
+Team Resurgent agreed to SwfX shipping the engine in a GPL v3 release.
 
 ## Third-party code
 | Part | Where | Terms |

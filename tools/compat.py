@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Runs many movies unattended in the Windows player and sorts them by what went wrong.
+# Runs many SWFs unattended in dist/SwfX (python build.py first) and sorts them by what went wrong.
 #   python tools/compat.py <folder> [count] [frames]     results in test/compat/ (report.txt, screenshots)
-import collections, concurrent.futures, os, random, re, subprocess, sys
+import collections, concurrent.futures, os, random, re, shutil, subprocess, sys
+from PIL import Image
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 out = os.path.join(root, "test", "compat")
 os.makedirs(out, exist_ok=True)
+game = os.path.join(root, "dist", "SwfX")
 folder = sys.argv[1]
 count = int(sys.argv[2]) if len(sys.argv) > 2 else 120
-frames = int(sys.argv[3]) if len(sys.argv) > 3 else 240
+frames = int(sys.argv[3]) if len(sys.argv) > 3 else 500
 files = sorted(os.path.join(d, f) for d, _, fs in os.walk(folder) for f in fs if f.lower().endswith(".swf"))
 random.seed(1)          # the same sample every run, so results compare
 files = random.sample(files, min(count, len(files)))
@@ -17,17 +19,25 @@ files = random.sample(files, min(count, len(files)))
 def run(item):
     i, path = item
     base = os.path.join(out, "%03d" % i)
+    # click the middle a few times to get past title screens (positions in a 550x400 movie)
     with open(base + ".txt", "w") as f:
-        # wait, click the middle a few times to get past title screens, then take the picture
-        f.write("run %d\nclick 275 200\nrun 40\nclick 320 240\nrun %d\nshot %s.png\nrun 1\nquit\n" % (frames // 2, frames // 2, base.replace(os.sep, "/")))
-    for old in (base + ".log", base + ".png"):
+        f.write("%d click 275 200\n%d click 320 240\n" % (frames // 2, frames // 2 + 60))
+    for old in (base + ".log", base + ".bmp", base + ".png"):
         if os.path.exists(old):
             os.remove(old)
+    saves = os.path.join(out, "saves%03d" % i)
+    os.makedirs(saves, exist_ok=True)
+    env = dict(os.environ, SWFX_LOG=base + ".log", SWFX_SCRIPT=base + ".txt")
     try:
-        code = subprocess.run([os.path.join(root, "swfx.exe"), path, "--script", base + ".txt", "--log", base + ".log", "--mute", "--hidden"],
-                              timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        code = subprocess.run([os.path.join(game, "swfx.exe"), "--hidden", "--frames", str(frames), "--saves", saves,
+                               "--capture", base + ".bmp", "--", path.replace(os.sep, "/")],
+                              env=env, cwd=game, timeout=90, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
     except subprocess.TimeoutExpired:
         code = "hang"
+    shutil.rmtree(saves, ignore_errors=True)
+    if os.path.exists(base + ".bmp"):
+        Image.open(base + ".bmp").convert("RGB").save(base + ".png")
+        os.remove(base + ".bmp")
     log = open(base + ".log", errors="replace").read() if os.path.exists(base + ".log") else ""
     crash = re.findall(r"^\[crash\] +(.*)$", log, re.M)
     errors = [re.sub(r"0x[0-9A-Fa-f]+|\d+", "#", m) for m in re.findall(r"^\[swf\] (error.*|.*not (?:supported|implemented).*|.*todo.*|unknown.*)$", log, re.M | re.I)]

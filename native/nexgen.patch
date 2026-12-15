@@ -1,0 +1,60 @@
+diff --git a/engine/bindings/bindings.cpp b/engine/bindings/bindings.cpp
+index 2818dd3..262895a 100644
+--- a/engine/bindings/bindings.cpp
++++ b/engine/bindings/bindings.cpp
+@@ -2491,6 +2491,10 @@ namespace nx
+         g_drawingHeldAt = -1;
+     }
+ 
++#ifdef NX_EXTENSION
++    void NX_EXTENSION(Binder& binder, Services& s);   // a game's own native code
++#endif
++
+     bool bindEngine(Binder& binder, Services& s)
+     {
+         s.host->engine()->SetUserData(&s);
+@@ -2523,6 +2527,9 @@ namespace nx
+         s.host->hold("array<Widget@>");
+         bindScreens(binder);
+         bindApp(binder);
++#ifdef NX_EXTENSION
++        NX_EXTENSION(binder, s);
++#endif
+         return binder.ok();
+     }
+ }
+diff --git a/engine/gpu/d3d11/d3d11_device.cpp b/engine/gpu/d3d11/d3d11_device.cpp
+index 38dddb7..44d673f 100644
+--- a/engine/gpu/d3d11/d3d11_device.cpp
++++ b/engine/gpu/d3d11/d3d11_device.cpp
+@@ -651,6 +651,14 @@ namespace nx::gpu
+             u32 stream(const Vertex* vertices, u32 count) override
+             {
+                 NX_ASSERT(m_inFrame && vertices != nullptr);
++#if defined(NX_EXTENSION_STREAM)
++                // Full: begin again. The map below discards, and what was already drawn keeps the old contents, so
++                // a frame has no limit. Only for drawing each batch as soon as it is streamed, as the canvas does.
++                if (count > kStreamVertices - m_streamed)
++                {
++                    m_streamed = 0;
++                }
++#endif
+                 if (count > kStreamVertices - m_streamed)
+                 {
+                     return kStreamFull;
+diff --git a/engine/gpu/gpu.h b/engine/gpu/gpu.h
+index 0b9df1e..513f4aa 100644
+--- a/engine/gpu/gpu.h
++++ b/engine/gpu/gpu.h
+@@ -451,7 +451,11 @@ namespace nx::gpu
+     };
+ 
+     // Vertices that stream() can take in one frame.
++#if defined(NX_EXTENSION_STREAM)   // an embedding program that draws more: Flash art is many small triangles
++    constexpr u32 kStreamVertices = NX_EXTENSION_STREAM;
++#else
+     constexpr u32 kStreamVertices = 65536;
++#endif
+     // Largest texture side that every target supports.
+     constexpr u32 kMaxTextureSize = 2048;
+     // A model's own pictures are halved down to this: on the original Xbox, with its 64 MB, a head's eight 1024 by 1024
