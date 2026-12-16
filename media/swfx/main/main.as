@@ -21,7 +21,10 @@ class Home : Screen
     int look = 0;
     bool crt = true;
     string folder;
-    array<string> entries;
+    array<string> entries;    // what the list shows: all of the folder, or what matches the search
+    array<string> all;        // the folder, folders first then by name
+    array<string> names;      // all's names in lower case
+    string query;             // what has been typed
     int chosen = 0;
     int top = 0;
     string note;      // about the one chosen
@@ -66,12 +69,106 @@ class Home : Screen
     void arrived(const string &in path, const string &in select)
     {
         folder = path;
-        entries = Swf::list(path);
+        sortFolder(Swf::list(path));
+        query = "";
+        entries = all;
         chosen = 0;
         top = 0;
         noteFor = -1;
         for (uint i = 0; i < entries.length(); i++)
             if (entries[i] == select) chosen = i;
+    }
+
+    string shown(const string &in e) { return folder == "" && !online(e) ? e : Swf::label(e); }
+
+    string lower(const string &in text)
+    {
+        string low = text;
+        for (uint i = 0; i < low.length(); i++)
+            if (low[i] >= 65 && low[i] <= 90) low[i] += 32;
+        return low;
+    }
+
+    // folders first, then by name whatever its case; the drives stay as they come
+    void sortFolder(const array<string> &in found)
+    {
+        array<string> order;
+        for (uint i = 0; i < found.length(); i++)
+        {
+            string key = folder == "" ? "" : (isFolder(found[i]) ? "0" : "1") + lower(shown(found[i]));
+            order.insertLast(key + "\n" + formatInt(i, "0", 6));
+        }
+        if (folder != "") order.sortAsc();
+        all.resize(0);
+        names.resize(0);
+        for (uint i = 0; i < order.length(); i++)
+        {
+            string e = found[parseInt(order[i].substr(order[i].length() - 6))];
+            all.insertLast(e);
+            names.insertLast(lower(shown(e)));
+        }
+    }
+
+    // keep what has the search in its name, those starting with it first
+    void search(const string &in text)
+    {
+        query = text;
+        string want = lower(text);
+        if (want == "") entries = all;
+        else
+        {
+            entries.resize(0);
+            array<string> later;
+            for (uint i = 0; i < all.length(); i++)
+            {
+                int at = names[i].findFirst(want);
+                if (at == 0) entries.insertLast(all[i]);
+                else if (at > 0) later.insertLast(all[i]);
+            }
+            for (uint i = 0; i < later.length(); i++) entries.insertLast(later[i]);
+        }
+        chosen = 0;
+        top = 0;
+        note = "";
+        noteFor = -1;
+    }
+
+    // which jump group an entry is in: folders apart from files, then its first letter, digits together
+    string group(int i)
+    {
+        string e = entries[i];
+        string n = lower(shown(e));
+        uint8 ch = n.length() > 0 ? n[0] : 0;
+        string letter = ch >= 97 && ch <= 122 ? n.substr(0, 1) : ch >= 48 && ch <= 57 ? "0" : "#";
+        return (isFolder(e) ? "d" : "f") + letter;
+    }
+
+    // to the first of the next group, or back to the first of this one, then of the one before
+    void jump(int way)
+    {
+        int count = int(entries.length());
+        if (count == 0) return;
+        if (way > 0)
+        {
+            string here = group(chosen);
+            int i = chosen + 1;
+            while (i < count && group(i) == here) i++;
+            if (i < count) chosen = i;
+        }
+        else
+        {
+            if (chosen > 0 && group(chosen - 1) != group(chosen)) chosen--;
+            string here = group(chosen);
+            while (chosen > 0 && group(chosen - 1) == here) chosen--;
+        }
+        top = chosen;     // the new letter at the top
+    }
+
+    void onText(const string &in text)
+    {
+        if (Swf::isOpen() || Swf::netBusy()) return;
+        if (query == "" && text == " ") return;
+        search(query + text);
     }
 
     bool isFolder(const string &in e) { return e.substr(e.length() - 1) == "/"; }
@@ -121,19 +218,35 @@ class Home : Screen
             if (Input::pressed("cancel")) Swf::netCancel();
             return;
         }
-        if (online(folder) && (Input::keyPressed("G") || Input::pressed("alternate"))) Swf::netGetAll();
-        if (Input::repeated("down")) chosen++;
-        if (Input::repeated("up")) chosen--;
-        if (Input::keyPressed("Right")) chosen += rows;
-        if (Input::keyPressed("Left")) chosen -= rows;
+        // W A S D and Space are also actions: while they are being typed they only type
+        bool control = Input::key("Control");
+        if (online(folder) && ((control && Input::keyPressed("G")) || (Input::pressed("alternate") && !Input::key("Shift")))) Swf::netGetAll();
+        if (Input::repeated("down") && !Input::key("S")) chosen++;
+        if (Input::repeated("up") && !Input::key("W")) chosen--;
+        if (Input::repeated("right") && !Input::key("D")) jump(1);
+        if (Input::repeated("left") && !Input::key("A")) jump(-1);
         chosen -= int((Input::wheel - wheelWas) * 3);
         wheelWas = Input::wheel;
         chosen = int(max(0.0f, min(float(chosen), float(entries.length()) - 1)));
         top = int(max(min(float(top), float(chosen)), float(chosen - rows + 1)));
-        if (Input::pressed("accept")) activate();
-        if (Input::pressed("cancel")) up();
-        if (Input::keyPressed("T")) { look = (look + 1) % looks.length(); Save::set("look", "" + look); }
-        if (Input::keyPressed("C")) { crt = !crt; Save::set("crt", crt ? "1" : "0"); }
+        if (Input::pressed("accept") && !Input::key("Space")) activate();
+        if (Input::repeated("cancel"))
+        {
+            if (query == "")
+            {
+                if (Input::pressed("cancel")) up();     // held to erase, it stops at an empty search
+            }
+            else if (Input::key("Backspace"))
+            {
+                // one character, which may be more than one byte
+                uint end = query.length() - 1;
+                while (end > 0 && (query[end] & 0xC0) == 0x80) end--;
+                search(query.substr(0, end));
+            }
+            else search("");
+        }
+        if (control && Input::keyPressed("T")) { look = (look + 1) % looks.length(); Save::set("look", "" + look); }
+        if (control && Input::keyPressed("C")) { crt = !crt; Save::set("crt", crt ? "1" : "0"); }
         if (Input::mousePressed(0))
         {
             Vec2 m = Input::mouse;
@@ -188,7 +301,7 @@ class Home : Screen
             if (here) c.rect(a.x + 8, line, 690, 32, l.pick);
             Color ink = here ? l.pickInk : l.ink;
             c.text(font, isFolder(e) ? "DIR" : "SWF", a.x + 18, line + 2, ink);
-            c.text(font, folder == "" && !online(e) ? e : Swf::label(e), a.x + 80, line + 2, ink);
+            c.text(font, shown(e), a.x + 80, line + 2, ink);
             if (online(e) && !isFolder(e) && Swf::cached(e) != "") c.text(font, "*", a.x + 672, line + 2, ink);
         }
         c.rect(a.x + 706, a.y + 52, 2, 476, l.ink);
@@ -198,8 +311,9 @@ class Home : Screen
         string net = Swf::netStatus();
         if (net != "") c.paragraph(font, net + (Swf::netBusy() ? "\nBACKSPACE stops" : ""), a.x + 724, a.y + 400, 280, l.pick);
         c.rect(a.x, a.y + h - 40, w, 40, l.bar);
-        string keys = "ENTER open   BACKSPACE up   T look   C monitor   TAB / BACK leave a game   ESC menu";
-        if (online(folder)) keys = "ENTER open   BACKSPACE up   G or X download all   * = saved   ESC menu";
+        string keys = "TYPE search   < > letter   ENTER open   CTRL+T look   CTRL+C monitor   TAB leaves a game";
+        if (online(folder)) keys = "TYPE search   < > letter   ENTER open   BACKSPACE up   CTRL+G / X get all   * saved";
+        if (query != "") keys = "SEARCH: " + query + "_    " + entries.length() + " found    ENTER open   BACKSPACE erase";
         c.text(font, keys, a.x + 16, a.y + h - 34, l.barInk);
         c.noClip();
     }

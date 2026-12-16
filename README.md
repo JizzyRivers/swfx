@@ -10,8 +10,9 @@ a nexgen redux cook release. ur old flash games, in a lil off white crt, with a 
 
 ## keys
 
+- just start typin to search, backspace erases, left n right jump by letter
 - enter open, backspace up a folder
-- T changes the look (amiga / c64 / green screen), C turns the monitor off n on
+- ctrl+T changes the look (amiga / c64 / green screen), ctrl+C turns the monitor off n on
 - tab leaves a game
 - esc is the engine menu
 - gamepad: left stick / dpad are arrows, right stick moves the pointer, A or right trigger clicks, B is space, X is enter, back leaves a game
@@ -22,7 +23,7 @@ it ships blank. make a `swfx.ini` next to `swfx.exe` with
 
 `library=http://ur.server/folder/`
 
-n it shows up top of the file explorer. any web folder with nginx autoindex on will do. picked swfs get saved in `library/`, G (or X on a pad) grabs the whole folder, backspace stops it
+n it shows up top of the file explorer. any web folder with nginx autoindex on will do. picked swfs get saved in `library/`, ctrl+G (or X on a pad) grabs the whole folder, backspace stops it
 
 ## what works
 
