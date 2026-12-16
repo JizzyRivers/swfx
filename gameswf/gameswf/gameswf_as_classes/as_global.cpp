@@ -71,7 +71,7 @@ namespace gameswf
 			}
 
 			// pass args
-			t->m_arg.resize(fn.nargs - first_arg_index);
+			t->m_arg.resize(0);
 			for (int i = first_arg_index; i < fn.nargs; i++)
 			{
 				t->m_arg.push_back(fn.arg(i));
@@ -204,7 +204,10 @@ namespace gameswf
 
 	void as_timer::advance(float delta_time)
 	{
-		assert(m_func != NULL);
+		if (m_func == NULL) return;	// setInterval() was given no function
+
+		// the callback may clearInterval() itself, which drops the last other reference
+		gc_ptr<as_timer> keep(this);
 
 		m_time_remainder += delta_time;
 		if (m_time_remainder >= m_interval)
@@ -214,7 +217,7 @@ namespace gameswf
 			as_environment env(m_func->get_player());
 			int n = m_arg.size();
 			{
-				for (int i = 0; i < n; i++)
+				for (int i = n - 1; i >= 0; i--)	// the first argument is read from the top
 				{
 					env.push(m_arg[i]);
 				}

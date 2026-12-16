@@ -1574,6 +1574,11 @@ namespace gameswf
 			}
 		}
 
+		virtual int	get_placed_id(int depth) const
+		{
+			return (m_place_type == PLACE || m_place_type == REPLACE) && m_depth == depth ? m_character_id : -1;
+		}
+
 		virtual uint32	get_depth_id_of_replace_or_add_tag() const
 			// "depth_id" is the 16-bit depth & id packed into one 32-bit int.
 		{
@@ -1738,6 +1743,7 @@ namespace gameswf
 		}
 
 		virtual bool is_remove_tag() const { return true; }
+		virtual int get_remove_depth() const { return m_depth; }
 	};
 
 

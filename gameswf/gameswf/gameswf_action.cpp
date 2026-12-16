@@ -640,30 +640,30 @@ namespace gameswf
 					return;
 
 				case 0x04:	// next frame.
-					if (env->get_target() != NULL)
+					if (env->timeline_target() != NULL)
 					{
-						env->get_target()->goto_frame(env->get_target()->get_current_frame() + 1);
+						env->timeline_target()->goto_frame(env->timeline_target()->get_current_frame() + 1);
 					}
 					break;
 
 				case 0x05:	// prev frame.
-					if (env->get_target() != NULL)
+					if (env->timeline_target() != NULL)
 					{
-						env->get_target()->goto_frame(env->get_target()->get_current_frame() - 1);
+						env->timeline_target()->goto_frame(env->timeline_target()->get_current_frame() - 1);
 					}
 					break;
 
 				case 0x06:	// action play
-					if (env->get_target() != NULL)
+					if (env->timeline_target() != NULL)
 					{
-						env->get_target()->set_play_state(character::PLAY);
+						env->timeline_target()->set_play_state(character::PLAY);
 					}
 					break;
 
 				case 0x07:	// action stop
-					if (env->get_target() != NULL)
+					if (env->timeline_target() != NULL)
 					{
-						env->get_target()->set_play_state(character::STOP);
+						env->timeline_target()->set_play_state(character::STOP);
 					}
 					break;
 
@@ -1741,9 +1741,9 @@ log_error("error in call_function: '%s' is not a function\n",
 					//// Convert from 1-based to 0-based
 					//frame--;
 
-					if (env->get_target() != NULL)
+					if (env->timeline_target() != NULL)
 					{
-						env->get_target()->goto_frame(frame);
+						env->timeline_target()->goto_frame(frame);
 					}
 					break;
 				}
@@ -1840,9 +1840,9 @@ log_error("error in call_function: '%s' is not a function\n",
 				case 0x8C:	// go to labeled frame, goto_frame_lbl
 				{
 					char*	frame_label = (char*) &buffer[pc + 3];
-					if (env->get_target() != NULL)
+					if (env->timeline_target() != NULL)
 					{
-						env->get_target()->goto_labeled_frame(frame_label);
+						env->timeline_target()->goto_labeled_frame(frame_label);
 					}
 					break;
 				}
@@ -2335,10 +2335,10 @@ log_error("error in call_function: '%s' is not a function\n",
 					unsigned char	play_flag = buffer[pc + 3];
 					character::play_state	state = play_flag ? character::PLAY : character::STOP;
 
-					character* target = env->get_target();
+					character* target = env->timeline_target();
 					bool success = false;
 
-					if (env->top(0).is_undefined())
+					if (target == NULL || env->top(0).is_undefined())
 					{
 						// No-op.
 					}

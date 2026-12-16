@@ -144,6 +144,8 @@ namespace gameswf
 		virtual void	execute_state(character* m) {}
 		virtual void	execute_state_reverse(character* m, int frame) { execute_state(m); }
 		virtual bool	is_remove_tag() const { return false; }
+		virtual int	get_remove_depth() const { return -1; }
+		virtual int	get_placed_id(int depth) const { return -1; }	// character this tag places at that depth
 		virtual bool	is_action_tag() const { return false; }
 		virtual uint32	get_depth_id_of_replace_or_add_tag() const { return static_cast<uint32>(-1); }
 	};

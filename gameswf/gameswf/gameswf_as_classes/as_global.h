@@ -24,7 +24,7 @@ namespace gameswf
 	struct as_timer : public as_object
 	{
 		weak_ptr<as_object> m_this_ptr;
-		weak_ptr<as_function> m_func;
+		gc_ptr<as_function> m_func;	// strong: often the only thing holding an anonymous function
 		float m_interval;	// sec
 		float m_time_remainder;
 		array<as_value> m_arg;

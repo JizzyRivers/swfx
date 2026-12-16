@@ -395,6 +395,17 @@ namespace gameswf
 			}
 			else
 			{
+				// Jumping back to a frame that removes a clip and places the same one there again keeps the
+				// clip as it is, with its position in its own timeline and its variables, as Flash does.
+				const int depth = m_rewinding ? e->get_remove_depth() : -1;
+				if (depth >= 0)
+				{
+					character* there = m_display_list.get_character_at_depth(depth);
+					if (there && places_again(frame, depth, there->get_id()))
+					{
+						continue;
+					}
+				}
 				e->execute(this);
 			}
 		}
@@ -424,6 +435,19 @@ namespace gameswf
 	// Execute the tags associated with the specified frame, IN REVERSE.
 	// I.e. if it's an "add" tag, then we do a "remove" instead.
 	// Only relevant to the display-list manipulation tags: add, move, remove, replace.
+	bool	sprite_instance::places_again(int frame, int depth, int id)
+	{
+		const array<execute_tag*>&	playlist = m_def->get_playlist(frame);
+		for (int i = 0; i < playlist.size(); i++)
+		{
+			if (playlist[i]->get_placed_id(depth) == id)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	void	sprite_instance::execute_frame_tags_reverse(int frame)
 	{
 		// frame is 0-based
@@ -563,7 +587,9 @@ namespace gameswf
 		}
 
 		m_action_list.clear();
+		m_rewinding = target_frame_number < m_current_frame;
 		execute_frame_tags(target_frame_number, false);
+		m_rewinding = false;
 
 		m_current_frame = target_frame_number;
 

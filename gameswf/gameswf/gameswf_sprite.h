@@ -47,6 +47,7 @@ namespace gameswf
 
 		play_state	m_play_state;
 		int		m_current_frame;
+		bool		m_rewinding = false;	// running the frame a backward jump lands on
 		bool		m_update_frame;
 		array<bool>	m_init_actions_executed;	// a bit-array class would be ideal for this
 
@@ -141,6 +142,7 @@ namespace gameswf
 		virtual void	alive();
 		void	execute_frame_tags(int frame, bool state_only = false);
 		void	execute_frame_tags_reverse(int frame);
+		bool	places_again(int frame, int depth, int id);	// does this frame place that character at that depth?
 		execute_tag*	find_previous_replace_or_add_tag(int frame, int depth, int id);
 		void	execute_remove_tags(int frame);
 		void	set_frame_script(int frame);	// flash9

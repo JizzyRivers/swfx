@@ -460,6 +460,7 @@ namespace gameswf
 	void as_environment::set_target(character* target)
 	{
 		m_target = target;
+		m_target_lost = false;
 	}
 
 	void as_environment::set_target(as_value& target, character* original_target)
@@ -495,6 +496,7 @@ namespace gameswf
 			}
 		}
 		IF_VERBOSE_ACTION(log_msg("can't set target %s\n", target.to_string()));
+		m_target_lost = true;
 	}
 
 	void	as_environment::set_variable(

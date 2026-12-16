@@ -176,6 +176,10 @@ namespace gameswf
 
 		character*	get_target() const;
 		void set_target(character* target);
+		// The target that play, stop and goto act on: none after a tellTarget() of a path that is not there,
+		// as Flash has it. Variables still resolve on the old one.
+		character* timeline_target() const { return m_target_lost ? NULL : get_target(); }
+		bool m_target_lost = false;
 		void set_target(as_value& target, character* original_target);
 
 		as_value	get_variable(const tu_string& varname, const ::array<with_stack_entry>& with_stack) const;
