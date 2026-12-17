@@ -7,6 +7,7 @@
 
 
 #include "gameswf/gameswf_action.h"
+#include "gameswf/gameswf_as_classes/as_sound.h"
 #include "gameswf/gameswf_impl.h"
 #include "gameswf/gameswf_log.h"
 #include "gameswf/gameswf_stream.h"
@@ -268,6 +269,23 @@ namespace gameswf
 		return result.to_tu_string();
 	}
 
+	// Script encryptors (they write tag 253) keep a script's real code in an unknown tag in front of its
+	// DoAction tag, and jump back into it.  Flash Player runs scripts straight out of the file, so that works there.
+	static array<Uint8>	s_hidden;
+	static int	s_hidden_end = 0;
+	static const stream*	s_hidden_in = NULL;
+
+	void	hidden_code_loader(stream* in, int tag_type, movie_definition_sub* m)
+	{
+		s_hidden.resize(0);
+		while (in->get_position() < in->get_tag_end_position())
+		{
+			s_hidden.push_back((Uint8) in->read_u8());
+		}
+		s_hidden_end = in->get_position();
+		s_hidden_in = in;
+	}
+
 	//
 	// do_action
 	//
@@ -314,7 +332,7 @@ namespace gameswf
 		assert(m);
 		
 		do_action*	da = new do_action;
-		da->read(in);
+		da->m_buf.read_tag(in);
 
 		m->add_execute_tag(da);
 	}
@@ -336,7 +354,7 @@ namespace gameswf
 		IF_VERBOSE_ACTION(log_msg("  -- init actions for sprite %d\n", sprite_character_id));
 
 		do_action*	da = new do_action;
-		da->read(in);
+		da->m_buf.read_tag(in);
 		m->add_init_action(sprite_character_id, da);
 	}
 
@@ -346,10 +364,30 @@ namespace gameswf
 
 	action_buffer::action_buffer() :
 		m_buffer(new counted_buffer),
-		m_decl_dict_processed_at(-1)
+		m_decl_dict_processed_at(-1),
+		m_entry(0)
 	{
 	}
 
+
+	void	action_buffer::read_tag(stream* in)
+	// A whole DoAction tag.  Obfuscated scripts keep code behind an early "end" byte and jump into it.
+	{
+		// the bytes between a hidden code tag and here are this tag's header
+		int	gap = in->get_position() - s_hidden_end;
+		if (s_hidden_in == in && gap >= 2 && gap <= 8)
+		{
+			for (int i = 0; i < s_hidden.size(); i++) m_buffer->append(s_hidden[i]);
+			for (int i = 0; i < gap; i++) m_buffer->append((Uint8) 0);
+			m_entry = m_buffer->size();
+		}
+		s_hidden_in = NULL;
+		while (in->get_position() < in->get_tag_end_position())
+		{
+			m_buffer->append((Uint8) in->read_u8());
+		}
+		m_buffer->append((Uint8) 0);
+	}
 
 	void	action_buffer::read(stream* in)
 	{
@@ -490,7 +528,7 @@ namespace gameswf
 
 
 		array<with_stack_entry>	empty_with_stack;
-		execute(env, 0, m_buffer->size(), NULL, empty_with_stack, false /* not function2 */);
+		execute(env, m_entry, m_buffer->size() - m_entry, NULL, empty_with_stack, false /* not function2 */);
 
 //		env->set_local_frame_top(local_stack_top);
 
@@ -1183,6 +1221,13 @@ log_error("error in call_function: '%s' is not a function\n",
 					int	nargs = env->pop().to_int();
 					as_value constructor = env->get_variable(classname.to_tu_string(), with_stack);
 					as_value new_obj;
+
+					// Names are matched without case here, so a game's own "sound" clip or _global.sound
+					// hides the class Sound.
+					if (cast_to<as_function>(constructor.to_object()) == NULL && classname.to_tu_string() == "Sound")
+					{
+						constructor.set_as_object(new as_c_function(env->get_player(), as_global_sound_ctor));
+					}
 
 					if (as_c_function* c_constructor = cast_to<as_c_function>(constructor.to_object()))
 					{
@@ -2156,7 +2201,8 @@ log_error("error in call_function: '%s' is not a function\n",
 					Sint16	offset = buffer[pc + 3] | (buffer[pc + 4] << 8);
 					next_pc += offset;
 					CHECK_LOOP(offset);
-					// @@ TODO range checks
+					// obfuscated scripts jump outside their own code: that ends them, as in Flash Player
+					if (next_pc < 0 || next_pc > stop_pc) next_pc = stop_pc;
 					break;
 				}
 				
@@ -2293,12 +2339,7 @@ log_error("error in call_function: '%s' is not a function\n",
 						next_pc += offset;
 						CHECK_LOOP(offset);
 
-						if (next_pc > stop_pc)
-						{
-							log_error("branch to offset %d -- this section only runs to %d\n",
-								  next_pc,
-								  stop_pc);
-						}
+						if (next_pc < 0 || next_pc > stop_pc) next_pc = stop_pc;
 					}
 					else
 					{

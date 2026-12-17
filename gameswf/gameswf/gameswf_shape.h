@@ -86,6 +86,7 @@ namespace gameswf
 
 		void	output_cached_data(tu_file* out);
 		void	input_cached_data(tu_file* in);
+		bool	extend_bound(float* box) const;	// box: x0, y0, x1, y1; false for an empty one
 	private:
 		array<coord_component>	m_triangle_strip;// TODO remove
 		array<coord_component> m_triangle_list;
@@ -103,6 +104,7 @@ namespace gameswf
 		int	get_style() const { return m_style; }
 		void	output_cached_data(tu_file* out);
 		void	input_cached_data(tu_file* in);
+		bool	extend_bound(float* box) const;
 	private:
 		int	m_style;
 		array<coord_component>	m_coords;
@@ -134,7 +136,12 @@ namespace gameswf
 
 	private:
 		void expand_styles_to_include(int style);
-		
+		bool	get_bound(const array<line_style>& line_styles, const matrix& m, rect* out) const;
+
+		// where the drawing is, in the shape's own units, found the first time it is asked for
+		mutable float	m_box[4];
+		mutable int	m_box_state;	// 0 not yet, 1 known, 2 empty or unknown: draw it
+		mutable bool	m_has_lines;
 		float	m_error_tolerance;
 		struct layer {
 			array<mesh*> m_meshes;  // one mesh per style.

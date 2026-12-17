@@ -23,6 +23,82 @@ index 2818dd3..262895a 100644
          return binder.ok();
      }
  }
+diff --git a/engine/canvas/canvas.cpp b/engine/canvas/canvas.cpp
+index 695f6df..82b02f9 100644
+--- a/engine/canvas/canvas.cpp
++++ b/engine/canvas/canvas.cpp
+@@ -831,6 +831,57 @@ namespace nx
+         }
+     }
+ 
++    void Canvas::triangles(const Asset* texture, const float* p, u32 count, const Color& tint)
++    {
++        count -= count % 3;
++        if (p == nullptr || count == 0)
++        {
++            return;
++        }
++        if (texture && texture->texture)
++        {
++            const gpu::TextureInfo info = m_device->textureInfo(texture->texture);
++            use(texture->texture, info.uMax, info.vMax);
++        }
++        else
++        {
++            use({}, 1, 1);
++        }
++        const u32 color = pack(tint);
++        const u8 r = static_cast<u8>(color), g = static_cast<u8>(color >> 8), b = static_cast<u8>(color >> 16), a = static_cast<u8>(color >> 24);
++        const float* m = m_state.m;
++        const float m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5];
++        const float um = m_uMax, vm = m_vMax;
++        while (count)
++        {
++            if (m_count + 3 > kMaxVertices)
++            {
++                flush();
++            }
++            u32 n = kMaxVertices - m_count;
++            n -= n % 3;
++            if (n > count)
++            {
++                n = count;
++            }
++            gpu::Vertex* v = m_vertices + m_count;
++            for (u32 i = 0; i < n; i++, v++, p += 4)
++            {
++                v->x = m0 * p[0] + m2 * p[1] + m4;
++                v->y = m1 * p[0] + m3 * p[1] + m5;
++                v->z = 0;
++                v->r = r;
++                v->g = g;
++                v->b = b;
++                v->a = a;
++                v->u = p[2] * um;
++                v->v = p[3] * vm;
++            }
++            m_count += n;
++            count -= n;
++        }
++    }
++
+     // --- Masks ---
+ 
+     void Canvas::mask()
+diff --git a/engine/canvas/canvas.h b/engine/canvas/canvas.h
+index 0e03ee4..c16d0a8 100644
+--- a/engine/canvas/canvas.h
++++ b/engine/canvas/canvas.h
+@@ -95,6 +95,9 @@ namespace nx
+         // Triangles of a picture (or of plain colour, with none): a corner each three indices, or a fan from the first
+         // point without them. uvs from 0 to 1 over the picture; colors, if there are, tint each corner.
+         void mesh(const Asset* texture, const Vec2* points, const Vec2* uvs, const Color* colors, u32 count, const u32* indices, u32 indexCount, const Color& tint);
++        // Many triangles at once, already placed: four floats a corner (x, y, u, v), three corners a triangle. The quick way
++        // for a caller that has the corners in order; mesh() does the same through indices and colours.
++        void triangles(const Asset* texture, const float* corners, u32 count, const Color& tint);
+         static constexpr u32 kMostPoints = 256;
+ 
+         // Masks: what is drawn after mask() is not seen but marks where; after masked(), only what is inside that
 diff --git a/engine/gpu/d3d11/d3d11_device.cpp b/engine/gpu/d3d11/d3d11_device.cpp
 index 38dddb7..44d673f 100644
 --- a/engine/gpu/d3d11/d3d11_device.cpp
@@ -40,6 +116,63 @@ index 38dddb7..44d673f 100644
 +                }
 +#endif
                  if (count > kStreamVertices - m_streamed)
+                 {
+                     return kStreamFull;
+diff --git a/engine/gpu/d3d8/d3d8_device.cpp b/engine/gpu/d3d8/d3d8_device.cpp
+index 0473cd8..1438c23 100644
+--- a/engine/gpu/d3d8/d3d8_device.cpp
++++ b/engine/gpu/d3d8/d3d8_device.cpp
+@@ -16,7 +16,11 @@ namespace nx::gpu
+         // One more than the GPU can have queued, so writing this frame's vertices rarely waits.
+         constexpr u32 kStreamFrames = 3;
+         // Half what the interface allows: each frame's buffer comes out of the 64 MB.
++#if defined(NX_EXTENSION_STREAM)
++        constexpr u32 kStreamCount = 32768;
++#else
+         constexpr u32 kStreamCount = 16384;
++#endif
+ 
+         struct BufferSlot
+         {
+@@ -65,12 +69,20 @@ namespace nx::gpu
+         // D3DCOLOR is b, g, r, a in memory.
+         void copyVertices(Vertex* out, const Vertex* in, u32 count)
+         {
+-            for (u32 i = 0; i < count; i++)
+-            {
+-                Vertex v = in[i];
+-                v.r = in[i].b;
+-                v.b = in[i].r;
+-                out[i] = v;
++            // The buffer is write-combined: whole words, in order, and nothing read back from it.
++            static_assert(sizeof(Vertex) == 24);
++            volatile u32* to = reinterpret_cast<volatile u32*>(out);
++            const u32* from = reinterpret_cast<const u32*>(in);
++            for (u32 i = 0; i < count; i++, from += 6, to += 6)
++            {
++                const u32 c = from[3];
++                const u32 w0 = from[0], w1 = from[1], w2 = from[2], w4 = from[4], w5 = from[5];
++                to[0] = w0;
++                to[1] = w1;
++                to[2] = w2;
++                to[3] = (c & 0xFF00FF00u) | ((c & 0xFFu) << 16) | ((c >> 16) & 0xFFu);
++                to[4] = w4;
++                to[5] = w5;
+             }
+         }
+ 
+@@ -907,6 +919,13 @@ namespace nx::gpu
+             u32 stream(const Vertex* vertices, u32 count) override
+             {
+                 NX_ASSERT(m_inFrame && vertices != nullptr);
++#if defined(NX_EXTENSION_STREAM)
++                // Full: begin again. The lock at the start waits for the GPU to finish with what is there.
++                if (count > kStreamCount - m_streamed && count <= kStreamCount)
++                {
++                    m_streamed = 0;
++                }
++#endif
+                 if (count > kStreamCount - m_streamed)
                  {
                      return kStreamFull;
 diff --git a/engine/gpu/gpu.h b/engine/gpu/gpu.h

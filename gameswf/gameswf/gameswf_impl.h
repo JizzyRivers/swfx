@@ -179,6 +179,7 @@ namespace gameswf
 	void	end_loader(stream* in, int tag_type, movie_definition_sub* m);
 	void	remove_object_2_loader(stream* in, int tag_type, movie_definition_sub* m);
 	void	do_action_loader(stream* in, int tag_type, movie_definition_sub* m);
+	void	hidden_code_loader(stream* in, int tag_type, movie_definition_sub* m);
 	void	button_character_loader(stream* in, int tag_type, movie_definition_sub* m);
 	void	frame_label_loader(stream* in, int tag_type, movie_definition_sub* m);
 	void	export_loader(stream* in, int tag_type, movie_definition_sub* m);

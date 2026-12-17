@@ -3,7 +3,8 @@ param(
     [string]$Iso = "$PSScriptRoot\..\out\Release\XISO\SwfX.iso",
     [string]$At = "8,14,20",
     [string]$OutPrefix = "$PSScriptRoot\..\test\xemu",
-    [string]$Xemu = "D:\xemu\xemu.exe"
+    [string]$Xemu = "D:\xemu\xemu.exe",
+    [string]$Config = ""
 )
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
@@ -17,7 +18,7 @@ public class Win {
 "@
 [Win]::SetProcessDPIAware() | Out-Null
 Start-Sleep -Milliseconds 500
-$p = Start-Process -FilePath $Xemu -ArgumentList @("-dvd_path", $Iso) -WorkingDirectory (Split-Path $Xemu) -PassThru
+$p = Start-Process -FilePath $Xemu -ArgumentList (@("-dvd_path", $Iso) + $(if ($Config) { @("-config_path", $Config) } else { @() })) -WorkingDirectory (Split-Path $Xemu) -PassThru
 $log = "$OutPrefix.log"; "start pid $($p.Id)" | Out-File $log
 $t0 = Get-Date
 foreach ($sec in ($At -split "," | ForEach-Object { [int]$_ })) {
@@ -37,4 +38,5 @@ foreach ($sec in ($At -split "," | ForEach-Object { [int]$_ })) {
     $f = "${OutPrefix}_${sec}.png"; $bmp.Save($f, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
     "saved $f (${w}x${hh})" | Out-File $log -Append
 }
+$p.CloseMainWindow() | Out-Null; Start-Sleep -Seconds 6
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue

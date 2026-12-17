@@ -79,6 +79,9 @@ namespace gameswf
 		fn.result->set_int(ko->get_last_key_pressed());
 	}
 
+	// which keys scripts have asked about since the SWF opened: what a controller scheme is guessed from
+	bool	g_keys_asked[256];
+
 	void	key_is_down(const fn_call& fn)
 	// Return true if the specified (first arg keycode) key is pressed.
 	{
@@ -93,6 +96,7 @@ namespace gameswf
 		as_key*	ko = cast_to<as_key>(fn.this_ptr);
 		assert(ko);
 
+		{ int asked = (int) (code); if (asked >= 0 && asked < 256) g_keys_asked[asked] = true; }
 		fn.result->set_bool(ko->is_key_down(code));
 	}
 

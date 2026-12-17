@@ -3,31 +3,27 @@
 // Its address is the library= line of swfx.ini; without one there is no library.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include <windows.h>
+#include "files.h"
 #include <algorithm>
 #include <atomic>
 #include <ctype.h>
 #include <deque>
-#include <filesystem>
 #include <memory>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <thread>
 
 #include "net.h"
 #include "swf_host.h"
 
 namespace swfx
 {
-	namespace fs = std::filesystem;
-
 	namespace
 	{
 		struct Job
 		{
 			std::string url;
-			fs::path to;			// empty: a folder listing
+			std::string to;		// empty: a folder listing
 			std::string page;
 			http_progress progress = {};
 			bool play = false, ok = false;
@@ -40,13 +36,6 @@ namespace swfx
 		std::string s_folder, s_result, s_error;
 		std::vector<Entry> s_listing;
 		int s_parts;
-
-		fs::path beside()
-		{
-			wchar_t exe[MAX_PATH];
-			GetModuleFileNameW(NULL, exe, MAX_PATH);
-			return fs::path(exe).parent_path();
-		}
 
 		std::string decode(const std::string& s)
 		{
@@ -62,28 +51,38 @@ namespace swfx
 		std::string safeName(const std::string& s)
 		{
 			std::string out;
-			for (size_t i = 0; i < s.size() && out.size() < 120; i++)
+			for (size_t i = 0; i < s.size() && out.size() < files::kLongestName; i++)
 			{
 				unsigned char ch = s[i];
 				out += ch < 32 || ch > 126 || strchr("<>:\"/\\|?*", ch) ? '_' : (char) ch;
 			}
 			while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
 			if (out.empty()) out = "_";
-			if (s.size() > 4 && _stricmp(s.c_str() + s.size() - 4, ".swf") == 0 &&
-				(out.size() < 4 || _stricmp(out.c_str() + out.size() - 4, ".swf") != 0)) out += ".swf";
+			bool swf = s.size() > 4 && _stricmp(s.c_str() + s.size() - 4, ".swf") == 0;
+			bool kept = out.size() > 4 && _stricmp(out.c_str() + out.size() - 4, ".swf") == 0;
+			// a name cut short gets a few digits made from the whole of it, so two do not become one
+			if (s.size() > files::kLongestName)
+			{
+				unsigned hash = 2166136261u;
+				for (unsigned char c : s) hash = (hash ^ c) * 16777619u;
+				char tail[16];
+				snprintf(tail, sizeof(tail), "~%06x%s", hash & 0xffffff, swf ? ".swf" : "");
+				out = out.substr(0, files::kLongestName - strlen(tail)) + tail;
+			}
+			else if (swf && !kept) out += ".swf";
 			return out;
 		}
 
 		// where the copy of a library file goes
-		fs::path localPath(const std::string& url)
+		std::string localPath(const std::string& url)
 		{
-			fs::path out = beside() / "library";
+			std::string out = files::writeDir() + "library";
 			std::string rest = url.substr(library().size());
 			for (size_t at = 0; at <= rest.size(); )
 			{
 				size_t slash = rest.find('/', at);
 				if (slash == std::string::npos) slash = rest.size();
-				if (slash > at) out /= safeName(decode(rest.substr(at, slash - at)));
+				if (slash > at) out += "/" + safeName(decode(rest.substr(at, slash - at)));
 				at = slash + 1;
 			}
 			return out;
@@ -99,25 +98,33 @@ namespace swfx
 			if (j->to.empty()) j->ok = swfx_http_get(j->url, 0, &j->page, &j->progress);
 			else
 			{
-				std::error_code error;
-				fs::create_directories(j->to.parent_path(), error);
-				fs::path part = j->to;
-				part += "." + std::to_string(s_parts++) + ".part";
-				FILE* f = _wfopen(part.c_str(), L"wb");
+				files::makeDirsFor(j->to);
+				char name[24];
+				snprintf(name, sizeof(name), "_%d.part", s_parts++);
+				std::string part = j->to.substr(0, j->to.rfind('/') + 1) + name;
+				FILE* f = files::open(part, "wb");
 				j->ok = f && swfx_http_get(j->url, f, 0, &j->progress);
 				if (f) fclose(f);
 				if (j->ok)
 				{
 					// only keep what really is a SWF
 					char magic[3] = { 0 };
-					f = _wfopen(part.c_str(), L"rb");
+					f = files::open(part, "rb");
 					j->ok = f && fread(magic, 1, 3, f) == 3 && magic[1] == 'W' && magic[2] == 'S';
 					if (f) fclose(f);
 				}
-				if (j->ok) j->ok = MoveFileExW(part.c_str(), j->to.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
-				if (!j->ok) DeleteFileW(part.c_str());
+				if (j->ok) j->ok = files::moveReplace(part, j->to);
+				if (!j->ok) files::remove(part);
 			}
 			j->done = true;
+		}
+
+		DWORD WINAPI worker(void* held)
+		{
+			std::shared_ptr<Job>* j = static_cast<std::shared_ptr<Job>*>(held);
+			run(*j);
+			delete j;
+			return 0;
 		}
 
 		void startJob(const std::string& url, bool file, bool play)
@@ -128,7 +135,10 @@ namespace swfx
 			s_job->play = play;
 			if (file) s_job->to = localPath(url);
 			s_error.clear();
-			std::thread(run, s_job).detach();
+			std::shared_ptr<Job>* held = new std::shared_ptr<Job>(s_job);
+			HANDLE thread = CreateThread(NULL, 0, worker, held, 0, NULL);
+			if (thread) CloseHandle(thread);
+			else { delete held; s_job->done = true; }
 		}
 
 		// rows of an nginx index: <a href="x">x</a>   date time   size|-
@@ -163,7 +173,7 @@ namespace swfx
 	{
 		static const std::string address = [] {
 			std::string found;
-			FILE* f = _wfopen((beside() / "swfx.ini").c_str(), L"r");
+			FILE* f = files::open(files::appDir() + "swfx.ini", "r");
 			if (!f) return found;
 			char line[2048];
 			while (fgets(line, sizeof(line), f))
@@ -196,9 +206,8 @@ namespace swfx
 	std::string cached(const std::string& url)
 	{
 		if (!inLibrary(url)) return "";
-		std::error_code error;
-		fs::path p = localPath(url);
-		return fs::is_regular_file(p, error) ? p.generic_u8string() : "";
+		std::string p = localPath(url);
+		return files::isFile(p) ? p : "";
 	}
 
 	void netOpen(const std::string& url)
@@ -252,7 +261,7 @@ namespace swfx
 		}
 		NetEvent event = NetNothing;
 		if (j->ok && j->to.empty()) { parseListing(j->url, j->page); s_result = j->url; event = NetFolder; }
-		else if (j->ok && j->play) { s_result = j->to.generic_u8string(); event = NetFile; }
+		else if (j->ok && j->play) { s_result = j->to; event = NetFile; }
 		if (!s_queue.empty())
 		{
 			startJob(s_queue.front(), true, false);

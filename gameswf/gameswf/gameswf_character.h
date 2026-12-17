@@ -134,6 +134,8 @@ namespace gameswf
 		Uint16		m_clip_depth;
 		Uint8       m_blend_mode;
 		bool		m_visible;
+		// moved, sized, turned or faded by a script: the timeline no longer moves it, as in Flash Player
+		bool		m_scripted;
 		void		(*m_display_callback)(void*);
 		void*		m_display_callback_user_ptr;
 
@@ -529,7 +531,7 @@ namespace gameswf
 		virtual bool	has_looped() const { assert(0); return false; }
 		virtual void	advance(float delta_time) {}	// for buttons and sprites
 		virtual void	goto_frame(int target_frame) {}
-		virtual bool	get_accept_anim_moves() const { return true; }
+		virtual bool	get_accept_anim_moves() const { return !m_scripted; }
 
 		// Make the movie visible/invisible.  An invisible
 		// movie does not advance and does not render.

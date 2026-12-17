@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // SwfX audio mixer. MP3 is decoded as it plays (minimp3), so compressed sounds stay compressed in memory.
+// first: the console's headers have macros with names the decoder uses
+#define MINIMP3_IMPLEMENTATION
+#define MINIMP3_ONLY_MP3
+#define MINIMP3_NO_SIMD
+#include "minimp3.h"
+
 #ifdef _XBOX
 #include <xtl.h>
 #else
@@ -10,11 +16,6 @@
 #include <string.h>
 #include <vector>
 #include <map>
-
-#define MINIMP3_IMPLEMENTATION
-#define MINIMP3_ONLY_MP3
-#define MINIMP3_NO_SIMD
-#include "minimp3.h"
 
 #include "base/tu_file.h"
 #include "gameswf/gameswf.h"

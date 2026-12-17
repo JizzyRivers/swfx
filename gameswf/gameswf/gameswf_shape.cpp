@@ -444,6 +444,39 @@ namespace gameswf
 	}
 
 
+	static bool extend_box(const array<coord_component>& c, float* box, bool had)
+	{
+		for (int i = 0; i + 1 < c.size(); i += 2)
+		{
+			float x = c[i], y = c[i + 1];
+			if (!had) { box[0] = box[2] = x; box[1] = box[3] = y; had = true; continue; }
+			if (x < box[0]) box[0] = x;
+			if (x > box[2]) box[2] = x;
+			if (y < box[1]) box[1] = y;
+			if (y > box[3]) box[3] = y;
+		}
+		return had;
+	}
+
+	bool	mesh::extend_bound(float* box) const
+	{
+		// box[4] holds whether it has anything yet
+		bool had = box[4] != 0;
+		had = extend_box(m_triangle_strip, box, had);
+		had = extend_box(m_triangle_list, box, had);
+		box[4] = had ? 1.0f : 0.0f;
+		return had;
+	}
+
+	bool	line_strip::extend_bound(float* box) const
+	{
+		bool had = box[4] != 0;
+		had = extend_box(m_coords, box, had);
+		box[4] = had ? 1.0f : 0.0f;
+		return had;
+	}
+
+
 	void	mesh::output_cached_data(tu_file* out)
 	// Dump our data to *out.
 	{
@@ -669,6 +702,7 @@ namespace gameswf
 
 	mesh_set::mesh_set()
 		:
+		m_box_state(0), m_has_lines(false),
 		m_error_tolerance(0)	// invalid -- don't use this constructor; it's only here for array (@@ fix array)
 	{
 	}
@@ -676,6 +710,7 @@ namespace gameswf
 	mesh_set::mesh_set(const tesselate::tesselating_shape* sh, float error_tolerance)
 	// Tesselate the shape's paths into a different mesh for each fill style.
 		:
+		m_box_state(0), m_has_lines(false),
 		m_error_tolerance(error_tolerance)
 	{
 		// For collecting trapezoids emitted by the old tesselator.
@@ -853,6 +888,12 @@ namespace gameswf
 	{
 		assert(m_error_tolerance > 0);
 
+		// Nothing to do for a shape that is wholly outside what is being drawn.
+		{
+			rect	where;
+			if (get_bound(line_styles, mat, &where) && !render::is_visible(where)) return;
+		}
+
 		// Setup transforms.
 		render::set_matrix(mat);
 		render::set_cxform(cx);
@@ -877,6 +918,57 @@ namespace gameswf
 		}
 	}
 
+
+	bool mesh_set::get_bound(const array<line_style>& line_styles, const matrix& mat, rect* out) const
+	// Where the shape lands, with room for its lines. False if that is not known.
+	{
+		if (m_box_state == 0)
+		{
+			float box[5] = { 0, 0, 0, 0, 0 };
+			bool had = false;
+			for (int j = 0; j < m_layers.size(); j++)
+			{
+				const layer& l = m_layers[j];
+				for (int i = 0; i < l.m_meshes.size(); i++)
+				{
+					if (l.m_meshes[i]) had = l.m_meshes[i]->extend_bound(box) || had;
+				}
+				for (int i = 0; i < l.m_line_strips.size(); i++)
+				{
+					had = l.m_line_strips[i]->extend_bound(box) || had;
+					m_has_lines = true;
+				}
+			}
+			m_box_state = had ? 1 : 2;
+			for (int k = 0; k < 4; k++) m_box[k] = box[k];
+		}
+		if (m_box_state != 1) return false;
+		float pad = 0;
+		if (m_has_lines)
+		{
+			for (int i = 0; i < line_styles.size(); i++)
+			{
+				if (line_styles[i].get_width() > pad) pad = line_styles[i].get_width();
+			}
+			pad = (pad < 20 ? 20 : pad) * mat.get_max_scale();
+		}
+		float xs[4] = { m_box[0], m_box[2], m_box[0], m_box[2] }, ys[4] = { m_box[1], m_box[1], m_box[3], m_box[3] };
+		for (int k = 0; k < 4; k++)
+		{
+			float x = mat.m_[0][0] * xs[k] + mat.m_[0][1] * ys[k] + mat.m_[0][2];
+			float y = mat.m_[1][0] * xs[k] + mat.m_[1][1] * ys[k] + mat.m_[1][2];
+			if (k == 0) { out->m_x_min = out->m_x_max = x; out->m_y_min = out->m_y_max = y; }
+			else
+			{
+				if (x < out->m_x_min) out->m_x_min = x;
+				if (x > out->m_x_max) out->m_x_max = x;
+				if (y < out->m_y_min) out->m_y_min = y;
+				if (y > out->m_y_max) out->m_y_max = y;
+			}
+		}
+		out->m_x_min -= pad; out->m_y_min -= pad; out->m_x_max += pad; out->m_y_max += pad;
+		return true;
+	}
 
 	void mesh_set::expand_styles_to_include(int style)
 	// 

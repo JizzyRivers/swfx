@@ -21,6 +21,7 @@ namespace gameswf
 		m_clip_depth(0),
 		m_blend_mode(0),
 		m_visible(true),
+		m_scripted(false),
 		m_display_callback(NULL),
 		m_display_callback_user_ptr(NULL)
 	{
@@ -249,6 +250,11 @@ namespace gameswf
 	{
 		// first try character members
 		as_standard_member	std_member = get_standard_member(name);
+		if (std_member == M_X || std_member == M_Y || std_member == M_XSCALE || std_member == M_YSCALE
+			|| std_member == M_ROTATION || std_member == M_WIDTH || std_member == M_HEIGHT || std_member == M_ALPHA)
+		{
+			m_scripted = true;
+		}
 		switch (std_member)
 		{
 			default:

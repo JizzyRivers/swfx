@@ -22,6 +22,7 @@ namespace swfx
 		virtual void maskBegin() = 0;	// what is drawn now only marks the mask
 		virtual void maskShow() = 0;	// draw inside it
 		virtual void maskEnd() = 0;
+		virtual void clip(float x, float y, float w, float h) = 0;	// nothing outside the stage is seen, as in Flash
 	};
 
 	struct Entry { std::string name, path; bool folder; };
@@ -33,6 +34,9 @@ namespace swfx
 	bool isOpen();
 	std::string title();
 	std::string warning(const std::string& path);	// why a file will not work, or ""
+	std::string controlsFile();	// controls.ini beside the program, or empty
+	bool keyAsked(int code);	// whether the open SWF's scripts have asked about this key
+	std::string notice();	// the same for the open one, with what only shows once it runs
 	void advance(float seconds);
 	void mouse(float designX, float designY, int buttons);
 	void mouseInMovie(int x, int y, int buttons);

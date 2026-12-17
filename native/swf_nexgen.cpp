@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The Swf namespace in Nexgen Redux scripts: SWF drawing on the engine's canvas, its sound on the engine's mixer,
 // and keys, mouse and gamepad from the engine's input.
+#include "dxt.h"
+#include "controls.h"
 #include "swf_host.h"
 
 #include "bindings/bindings.h"
@@ -31,7 +33,16 @@ namespace
 
         swfx::Texture createTexture(const unsigned char* rgba, int width, int height) override
         {
-            const gpu::Texture texture = services->device->createTexture(gpu::rgbaTexture(rgba, static_cast<u32>(width), static_cast<u32>(height)));
+            gpu::TextureData data = gpu::rgbaTexture(rgba, static_cast<u32>(width), static_cast<u32>(height));
+#ifdef _XBOX
+            std::vector<unsigned char> packed;
+            if (width * height >= 64 * 64 && width % 4 == 0 && height % 4 == 0)
+            {
+                data.format = swfx::dxt::pack(rgba, width, height, packed) ? gpu::PixelFormat::Bc3 : gpu::PixelFormat::Bc1;
+                data.pixels = packed.data();
+            }
+#endif
+            const gpu::Texture texture = services->device->createTexture(data);
             if (!texture)
             {
                 return 0;
@@ -94,27 +105,14 @@ namespace
                 color = { 1 - color.a + color.r * color.a, 1 - color.a + color.g * color.a, 1 - color.a + color.b * color.a, color.a };
             }
             canvas.setBlend(blendOf(flashBlend));
-            // the canvas collects a few thousand corners at a time
-            for (int start = 0; start < count; start += 3072)
-            {
-                const u32 n = static_cast<u32>(count - start < 3072 ? count - start : 3072);
-                places.resize(n);
-                uvs.resize(n);
-                indices.resize(n);
-                for (u32 i = 0; i < n; i++)
-                {
-                    const swfx::Point& p = points[start + static_cast<int>(i)];
-                    places[i] = Vec2(p.x, p.y);
-                    uvs[i] = Vec2(p.u, p.v);
-                    indices[i] = i;
-                }
-                canvas.mesh(picture, places.data(), uvs.data(), nullptr, n, indices.data(), n, color);
-            }
+            static_assert(sizeof(swfx::Point) == 4 * sizeof(float), "the canvas takes four floats a corner");
+            canvas.triangles(picture, &points->x, static_cast<u32>(count), color);
             canvas.setBlend(gpu::Blend::Alpha);
         }
 
         void maskBegin() override { if (drawing) { services->canvas->mask(); masked = true; } }
         void maskShow() override { if (drawing) services->canvas->masked(true); }
+        void clip(float x, float y, float w, float h) override { if (drawing) services->canvas->clip(x, y, w, h); }
         void maskEnd() override { if (drawing) { services->canvas->unmask(); masked = false; } }
     };
 
@@ -210,27 +208,87 @@ namespace
         }
     }
 
-    // A gamepad plays too: the left stick and d-pad are the arrows, the right stick moves the pointer, the right
-    // trigger or A clicks, B is space, X is enter.
+    std::vector<swfx::controls::Scheme> g_schemes;
+    int g_scheme = -1;        // -1: chosen by what the SWF asks for
+    bool g_wait = false;      // after the controls menu: nothing until the pad is let go
+
+    void loadSchemes()
+    {
+        if (!g_schemes.empty()) return;
+        swfx::controls::parse(swfx::controls::kBuiltIn, g_schemes);
+        swfx::controls::parse(swfx::controlsFile(), g_schemes);
+    }
+
+    // The guess: letters first, as games that use them often ask about the arrows too.
+    int guess()
+    {
+        const auto asked = [](int a, int b) { return swfx::keyAsked(a) || swfx::keyAsked(b); };
+        if (asked('A', 'D')) return 2;                  // wasd-aim
+        if (asked('Z', 'X')) return 3;                  // z-x-keys
+        if (asked(37, 39) || asked(38, 32)) return 1;   // arrows
+        return 0;                                       // mouse
+    }
+
+    int current() { loadSchemes(); return g_scheme >= 0 && g_scheme < static_cast<int>(g_schemes.size()) ? g_scheme : guess(); }
+
+    void releasePad()
+    {
+        for (int code = 0; code < 256; code++)
+        {
+            if (g_padKeys[code]) swfx::key(code, false);
+            g_padKeys[code] = false;
+        }
+    }
+
+    float curve(float v) { return fabsf(v) < 0.18f ? 0.0f : v * fabsf(v); }   // slow near the middle, for aiming
+
+    // A gamepad plays too, by the scheme in use. True while something that clicks is down.
     bool pad(const InputState&, const Gamepad& g, float seconds)
     {
-        const auto send = [](int code, bool down) {
-            if (down != g_padKeys[code])
+        using namespace swfx::controls;
+        const Scheme& s = g_schemes[current()];
+        const bool down[INPUTS] = { g.down(Button::A), g.down(Button::B), g.down(Button::X), g.down(Button::Y), g.down(Button::LeftShoulder),
+                                    g.leftTrigger > 0.4f, g.rightTrigger > 0.4f, g.down(Button::Up), g.down(Button::Down),
+                                    g.down(Button::Left), g.down(Button::Right) };
+        if (g_wait)
+        {
+            for (bool d : down) if (d) return false;
+            g_wait = false;
+        }
+        bool want[257] = {};
+        for (int i = 0; i < INPUTS; i++)
+            if (down[i])
+                for (int code : s.does[i]) want[code] = true;
+        if (s.stick == STICK_ARROWS || s.stick == STICK_WASD)
+        {
+            const bool w = s.stick == STICK_WASD;
+            if (g.leftX < -0.5f) want[w ? 'A' : 37] = true;
+            if (g.leftX > 0.5f) want[w ? 'D' : 39] = true;
+            if (g.leftY > 0.5f) want[w ? 'W' : 38] = true;
+            if (g.leftY < -0.5f) want[w ? 'S' : 40] = true;
+        }
+        for (int code = 1; code < 256; code++)
+        {
+            if (want[code] != g_padKeys[code])
             {
-                g_padKeys[code] = down;
-                swfx::key(code, down);
+                g_padKeys[code] = want[code];
+                swfx::key(code, want[code]);
             }
-        };
-        send(37, g.down(Button::Left) || g.leftX < -0.5f);
-        send(39, g.down(Button::Right) || g.leftX > 0.5f);
-        send(38, g.down(Button::Up) || g.leftY > 0.5f);
-        send(40, g.down(Button::Down) || g.leftY < -0.5f);
-        send(32, g.down(Button::B));
-        send(13, g.down(Button::X));
-        g_pointer.x += g.rightX * 800 * seconds;
-        g_pointer.y -= g.rightY * 800 * seconds;
-        return g.down(Button::A) || g.rightTrigger > 0.4f;
+        }
+        float x = curve(g.rightX), y = curve(g.rightY);
+        if (s.stick == STICK_POINTER) { x += curve(g.leftX); y += curve(g.leftY); }
+        g_pointer.x = fminf(fmaxf(g_pointer.x + x * 900 * seconds, 0.0f), 1279.0f);
+        g_pointer.y = fminf(fmaxf(g_pointer.y - y * 900 * seconds, 0.0f), 719.0f);
+        return want[CLICK];
     }
+
+    int schemeCount() { loadSchemes(); return static_cast<int>(g_schemes.size()); }
+    std::string schemeName(int i) { return i >= 0 && i < schemeCount() ? g_schemes[i].name : std::string(); }
+    std::string schemeAbout(int i) { return i >= 0 && i < schemeCount() ? g_schemes[i].about : std::string(); }
+    void setScheme(int i) { releasePad(); g_scheme = i; }
+    int scheme() { return g_scheme; }
+    int schemeInUse() { return current(); }
+    void hold() { releasePad(); g_wait = true; }
 
     // For unattended tests: SWFX_SCRIPT names a file of "frame click x y" and "frame key code 0|1" lines, frames
     // counted in updates and positions in the movie's own pixels.
@@ -313,6 +371,25 @@ namespace
         feedSound();
     }
 
+    // The explorer's own pad buttons, which are not among the engine's actions: 1 for Y, 2 for White, once a press.
+    int shortcut()
+    {
+        static int was = 0;
+        int now = 0;
+        const InputState& raw = g_services->input->raw();
+        for (u32 i = 0; i < kMaxPads; i++)
+        {
+            if (raw.pads[i].connected)
+            {
+                now = (raw.pads[i].down(Button::Y) ? 1 : 0) | (raw.pads[i].down(Button::LeftShoulder) ? 2 : 0) | (raw.pads[i].down(Button::RightShoulder) ? 4 : 0);
+                break;
+            }
+        }
+        const int pressed = now & ~was;
+        was = now;
+        return pressed;
+    }
+
     void close()
     {
         releaseKeys();
@@ -328,6 +405,9 @@ namespace
         {
             return false;
         }
+        loadSchemes();
+        g_pointer = Vec2(640, 360);
+        g_wait = true;
         startSound();
         loadScript();
         return true;
@@ -381,6 +461,7 @@ namespace
     std::string netStatus() { return swfx::netStatus(); }
     std::string warning(const std::string& path) { return swfx::warning(path); }
     std::string title() { return swfx::title(); }
+    std::string notice() { return swfx::notice(); }
     bool isOpen() { return swfx::isOpen(); }
     Vec2 pointer() { return g_pointer; }
 }
@@ -394,11 +475,20 @@ namespace nx
         g_sink->services = &s;
         b.section("Swf", "Flash movies and games (ActionScript 1 and 2). One is open at a time.");
         b.names("Swf");
+        b.function("int shortcut()", NX_FN(shortcut), "Once a frame, the buttons just pressed, added: 1 Y, 2 White (left shoulder), 4 Black (right shoulder).");
+        b.function("int schemeCount()", NX_FN(schemeCount), "How many controller schemes there are.");
+        b.function("string schemeName(int i)", NX_FN(schemeName), "One's name.");
+        b.function("string schemeAbout(int i)", NX_FN(schemeAbout), "What it does, in a line.");
+        b.function("int get_scheme() property", NX_FN(scheme), "The chosen one, or -1 to go by what the SWF asks for.");
+        b.function("void set_scheme(int) property", NX_FN(setScheme), "Chooses it.");
+        b.function("int schemeInUse()", NX_FN(schemeInUse), "The one in force.");
+        b.function("void hold()", NX_FN(hold), "Lets go of the pad's keys until it has been let go: around a menu of the program's own.");
         b.function("bool open(const string &in path)", NX_FN(open), "Opens a .swf file, closing any other.");
         b.function("void close()", NX_FN(close), "Closes it.");
         b.function("bool isOpen()", NX_FN(isOpen), "Whether one is open.");
         b.function("string title()", NX_FN(title), "Its file name.");
         b.function("string warning(const string &in path)", NX_FN(warning), "Why a file won't work properly, or empty.");
+        b.function("string notice()", NX_FN(notice), "Why the open file is not working properly, or empty.");
         b.function("void update(float dt)", NX_FN(update), "Plays it on, with the keys, mouse and gamepad: once a frame.");
         b.function("void draw(Canvas@ c, float x, float y, float width, float height)", NX_FN(draw), "Draws it, as large as fits in this box.");
         b.function("Vec2 pointer()", NX_FN(pointer), "Where its mouse is, in design units: the mouse, or where the right stick has put it.");

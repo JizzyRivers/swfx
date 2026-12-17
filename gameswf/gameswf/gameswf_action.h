@@ -163,6 +163,8 @@ namespace gameswf
 	{
 		action_buffer();
 		void	read(stream* in);
+		void	read_tag(stream* in);
+		int	m_entry;	// where the script starts, after any hidden code in front of it
 		void	execute(as_environment* env);
 		void	execute(
 			as_environment* env,

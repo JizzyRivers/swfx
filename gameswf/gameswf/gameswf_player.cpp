@@ -42,6 +42,7 @@ namespace gameswf
 {
 
 	void clears_tag_loaders();
+	void forget_loaders_registered();
 	void clear_disasm();
 
 	//
@@ -489,6 +490,7 @@ namespace gameswf
 		if (s_player_count == 0)
 		{
 			clears_tag_loaders();
+			forget_loaders_registered();
 			clear_shared_libs();
 			clear_registered_type_handlers();
 			clear_standard_method_map();
@@ -772,6 +774,7 @@ namespace gameswf
 	}
 
 	void	ensure_loaders_registered();
+	void	forget_loaders_registered();
 	movie_definition*	player::create_movie(const char* filename)
 	{
 		assert(filename);

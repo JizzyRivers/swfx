@@ -2,14 +2,18 @@
 // gameswf, driven for the Nexgen Redux engine: the renderer, the player and the file list.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#ifdef _XBOX
+#include <xtl.h>
+#else
 #include <windows.h>
 #include <dbghelp.h>
 #include <signal.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
-#include <filesystem>
+#include <vector>
 
 #include "base/image.h"
 #include "base/tu_file.h"
@@ -19,10 +23,12 @@
 #include "gameswf/gameswf_types.h"
 #include "zlib.h"
 #include "audio.h"
+#include "files.h"
 #include "fonts.h"
 #include "origin.h"
 #include "swf_host.h"
 
+namespace gameswf { extern bool g_keys_asked[256]; }
 using namespace gameswf;
 extern double swfx_clock_ms;	// gameswf_action.cpp: what getTimer() returns
 
@@ -37,6 +43,7 @@ namespace swfx
 	}
 }
 
+#ifndef _XBOX
 // A crash goes into swfx.log with the function names, when the .pdb is beside the program or where it was built.
 static void log_stack(CONTEXT c)
 {
@@ -82,6 +89,8 @@ static void on_abort(int)
 	log_stack(c);
 }
 
+#endif
+
 // audio.cpp and browser code report through this
 void swfx_log(const char* format, ...)
 {
@@ -92,6 +101,99 @@ void swfx_log(const char* format, ...)
 	va_end(args);
 	swfx::log(line);
 }
+
+
+#ifndef _XBOX
+// SWFX_PROFILE=1 samples where the program is every millisecond and writes the busiest functions to the log at exit.
+#include <map>
+#include <thread>
+#include <atomic>
+namespace
+{
+	std::vector<std::vector<DWORD64>> g_samples;
+	std::atomic<bool> g_sampling(false);
+	std::thread g_sampler;
+	HANDLE g_main_thread;
+
+	void sample_loop()
+	{
+		HANDLE process = GetCurrentProcess();
+		while (g_sampling)
+		{
+			Sleep(1);
+			if (SuspendThread(g_main_thread) == (DWORD) -1) continue;
+			CONTEXT c = {};
+			c.ContextFlags = CONTEXT_FULL;
+			std::vector<DWORD64> stack;
+			if (GetThreadContext(g_main_thread, &c))
+			{
+				STACKFRAME64 f = {};
+				f.AddrPC.Offset = c.Rip; f.AddrFrame.Offset = c.Rbp; f.AddrStack.Offset = c.Rsp;
+				f.AddrPC.Mode = f.AddrFrame.Mode = f.AddrStack.Mode = AddrModeFlat;
+				for (int i = 0; i < 14 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, g_main_thread, &f, &c, NULL, SymFunctionTableAccess64, SymGetModuleBase64, NULL) && f.AddrPC.Offset; i++)
+					stack.push_back(f.AddrPC.Offset);
+			}
+			ResumeThread(g_main_thread);
+			g_samples.push_back(stack);
+		}
+	}
+
+	void profile_report()
+	{
+		if (!g_sampling) return;
+		g_sampling = false;
+		g_sampler.join();
+		HANDLE process = GetCurrentProcess();
+		std::map<DWORD64, std::string> names;
+		auto name_of = [&](DWORD64 a) -> const std::string& {
+			auto it = names.find(a);
+			if (it != names.end()) return it->second;
+			char buffer[sizeof(SYMBOL_INFO) + 256];
+			SYMBOL_INFO* sym = (SYMBOL_INFO*) buffer;
+			sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+			sym->MaxNameLen = 255;
+			DWORD64 off = 0;
+			std::string n = SymFromAddr(process, a, &off, sym) ? sym->Name : "?";
+			return names[a] = n;
+		};
+		std::map<std::string, int> self, incl;
+		for (auto& st : g_samples)
+		{
+			if (st.empty()) continue;
+			self[name_of(st[0])]++;
+			std::vector<std::string> seen;
+			for (DWORD64 a : st)
+			{
+				const std::string& n = name_of(a);
+				bool dup = false;
+				for (auto& x : seen) if (x == n) dup = true;
+				if (!dup) { seen.push_back(n); incl[n]++; }
+			}
+		}
+		auto dump = [&](const char* title, std::map<std::string, int>& m) {
+			std::vector<std::pair<int, std::string>> v;
+			for (auto& kv : m) v.push_back({ kv.second, kv.first });
+			std::sort(v.rbegin(), v.rend());
+			swfx_log("[profile] %s of %d samples", title, (int) g_samples.size());
+			for (size_t i = 0; i < v.size() && i < 45; i++) swfx_log("[profile] %5.1f%%  %s", v[i].first * 100.0 / g_samples.size(), v[i].second.c_str());
+		};
+		dump("self time", self);
+		dump("with what it calls", incl);
+	}
+
+	void profile_start()
+	{
+		if (!getenv("SWFX_PROFILE") || g_sampling) return;
+		DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_main_thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
+		SymInitialize(GetCurrentProcess(), NULL, TRUE);
+		g_sampling = true;
+		g_sampler = std::thread(sample_loop);
+		atexit(profile_report);
+	}
+}
+#else
+namespace { void profile_start() {} }
+#endif
 
 namespace
 {
@@ -141,6 +243,24 @@ namespace
 	static float unit(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 	static Color color_of(const rgba& c) { return { c.m_r / 255.0f, c.m_g / 255.0f, c.m_b / 255.0f, c.m_a / 255.0f }; }
 
+	// Triangles that cover less than this many pixels twice over (area times two, in canvas units) are left out: the pictures
+	// in these games are made of many thousands of specks, and on the console that is most of the work. SWFX_MINAREA overrides.
+#ifdef _XBOX
+	static const float s_minarea = getenv("SWFX_MINAREA") ? (float) atof(getenv("SWFX_MINAREA")) * 2 : 0.3f;
+#else
+	static const float s_minarea = getenv("SWFX_MINAREA") ? (float) atof(getenv("SWFX_MINAREA")) * 2 : 0.0f;
+#endif
+	static const bool s_nocull = getenv("SWFX_NOCULL") != 0;
+	static double s_mesh_ms;
+	static long s_mesh_tris, s_mesh_calls, s_mesh_in, s_tiny;
+	double now_ms()
+	{
+		LARGE_INTEGER f, c;
+		QueryPerformanceFrequency(&f);
+		QueryPerformanceCounter(&c);
+		return c.QuadPart * 1000.0 / f.QuadPart;
+	}
+
 	struct nx_renderer : public gameswf::render_handler
 	{
 		matrix mat;
@@ -158,6 +278,7 @@ namespace
 		int mask_depth = 0;
 		bool submitting = false;
 		std::vector<Point> points;
+		float stage_x0 = 0, stage_y0 = 0, stage_x1 = 1e9f, stage_y1 = 1e9f;	// the box being drawn in
 
 		bitmap_info* create_bitmap_info_empty() { return new nx_bitmap; }
 		bitmap_info* create_bitmap_info_alpha(int w, int h, unsigned char* data) { return make_bitmap(data, w, h, w, 1); }
@@ -177,6 +298,7 @@ namespace
 			sy = vh / (y1 - y0);
 			ox = vx - x0 * sx;
 			oy = vy - y0 * sy;
+			stage_x0 = (float) vx; stage_y0 = (float) vy; stage_x1 = (float) (vx + vw); stage_y1 = (float) (vy + vh);
 			mask_depth = 0;
 			submitting = false;
 			blend = 0;
@@ -231,7 +353,15 @@ namespace
 		{
 			if (mask_depth > 0 && --mask_depth == 0) s_sink->maskEnd();
 		}
-		bool is_visible(const rect&) { return true; }
+		// the shape's place on the stage, in movie twips after its matrix: out of the box it is drawn in, there is nothing to do
+		bool is_visible(const rect& r)
+		{
+			float x0 = r.m_x_min * sx + ox, x1 = r.m_x_max * sx + ox, y0 = r.m_y_min * sy + oy, y1 = r.m_y_max * sy + oy;
+			if (x0 > x1) std::swap(x0, x1);
+			if (y0 > y1) std::swap(y0, y1);
+			static const bool off = getenv("SWFX_NOCULL") != 0;
+			return off || !(x1 < stage_x0 || x0 > stage_x1 || y1 < stage_y0 || y0 > stage_y1);
+		}
 		void set_cursor(cursor_type) {}
 		void open() {}
 
@@ -253,20 +383,56 @@ namespace
 				ua = fill_matrix.m_[0][0] * iw; ub = fill_matrix.m_[0][1] * iw; uc = fill_matrix.m_[0][2] * iw;
 				va = fill_matrix.m_[1][0] * ih; vb = fill_matrix.m_[1][1] * ih; vc = fill_matrix.m_[1][2] * ih;
 			}
-			points.clear();
+			// Small batches, so what is made is still in the processor's cache when the canvas takes it. Left out: empty
+			// triangles, those outside the stage, and those too small to show.
+			const double t0 = now_ms();
+			const Sint16* end = c + (size_t) n * 2;
+			Point out[3 * 96];
+			Point* o = out;
+			const int bitmap_texture = textured ? bitmap->texture : 0;
+			const bool wrap = textured && repeat;
 			for (int i = 0; i + 2 < n; i += step)
 			{
 				const Sint16* p = c + i * 2;
 				// strips are stitched together with repeated points: skip the empty triangles
 				if ((p[0] == p[2] && p[1] == p[3]) || (p[2] == p[4] && p[3] == p[5])) continue;
-				for (int k = 0; k < 3; k++)
+				float x0 = p[0], y0 = p[1], x1 = p[2], y1 = p[3], x2 = p[4], y2 = p[5];
+				float X0 = a * x0 + b * y0 + tx, Y0 = d * x0 + e * y0 + ty;
+				float X1 = a * x1 + b * y1 + tx, Y1 = d * x1 + e * y1 + ty;
+				float X2 = a * x2 + b * y2 + tx, Y2 = d * x2 + e * y2 + ty;
+				s_mesh_in++;
+				if (!s_nocull)
 				{
-					float x = p[k * 2], y = p[k * 2 + 1];
-					points.push_back({ a * x + b * y + tx, d * x + e * y + ty, ua * x + ub * y + uc, va * x + vb * y + vc });
+					if ((X0 < stage_x0 && X1 < stage_x0 && X2 < stage_x0) || (X0 > stage_x1 && X1 > stage_x1 && X2 > stage_x1) ||
+						(Y0 < stage_y0 && Y1 < stage_y0 && Y2 < stage_y0) || (Y0 > stage_y1 && Y1 > stage_y1 && Y2 > stage_y1)) continue;
+					float ar = (X1 - X0) * (Y2 - Y0) - (X2 - X0) * (Y1 - Y0);
+					if (ar < 0) ar = -ar;
+					if (ar < s_minarea) { s_tiny++; continue; }
+				}
+				o[0].x = X0; o[0].y = Y0; o[1].x = X1; o[1].y = Y1; o[2].x = X2; o[2].y = Y2;
+				if (textured)
+				{
+					o[0].u = ua * x0 + ub * y0 + uc; o[0].v = va * x0 + vb * y0 + vc;
+					o[1].u = ua * x1 + ub * y1 + uc; o[1].v = va * x1 + vb * y1 + vc;
+					o[2].u = ua * x2 + ub * y2 + uc; o[2].v = va * x2 + vb * y2 + vc;
+				}
+				else o[0].u = o[0].v = o[1].u = o[1].v = o[2].u = o[2].v = 0;
+				o += 3;
+				if (o == out + 3 * 96)
+				{
+					s_sink->triangles(bitmap_texture, wrap, out, 3 * 96, color, blend);
+					s_mesh_tris += 96;
+					o = out;
 				}
 			}
-			if (!points.empty())
-				s_sink->triangles(textured ? bitmap->texture : 0, textured && repeat, points.data(), (int) points.size(), color, blend);
+			(void) end;
+			if (o != out)
+			{
+				s_sink->triangles(bitmap_texture, wrap, out, (int) (o - out), color, blend);
+				s_mesh_tris += (o - out) / 3;
+			}
+			s_mesh_ms += now_ms() - t0;
+			s_mesh_calls++;
 		}
 		void draw_mesh_strip(const void* coords, int n) { mesh(coords, n, 1); }
 		void draw_triangle_list(const void* coords, int n) { mesh(coords, n, 3); }
@@ -317,7 +483,7 @@ namespace
 	swfx_audio* s_audio;
 	gc_ptr<player> s_player;
 	gc_ptr<root> s_movie;
-	std::string s_title;
+	std::string s_title, s_notice;
 	float s_owed, s_frame = 1.0f / 30;
 	long s_frames;
 	int s_mouse_x, s_mouse_y, s_buttons;
@@ -328,15 +494,14 @@ namespace
 		std::string m = message;
 		while (!m.empty() && (m.back() == '\n' || m.back() == '\r')) m.pop_back();
 		swfx::log((error ? "[swf] error: " : "[swf] ") + m);
+		if (error && m.find("No available video render") != std::string::npos) s_notice = "THIS ONE HAS VIDEO, WHICH SWFX CANNOT PLAY";
 	}
 
 	// Paths from the engine are UTF-8; gameswf's own file opening is not. Names outside the system's code page
 	// still open this way.
 	static tu_file* open_file(const char* path)
 	{
-		std::error_code error;
-		std::filesystem::path wide = std::filesystem::u8path(path);
-		FILE* f = _wfopen(wide.c_str(), L"rb");
+		FILE* f = swfx::files::open(path, "rb");
 		return f ? new tu_file(f, true) : new tu_file(path, "rb");
 	}
 
@@ -349,13 +514,14 @@ namespace swfx
 	{
 		if (s_sink) { s_sink = sink; return; }
 		s_sink = sink;
-		wchar_t exe[MAX_PATH];
-		GetModuleFileNameW(NULL, exe, MAX_PATH);
-		std::filesystem::path beside = std::filesystem::path(exe).parent_path() / L"swfx.log";
-		if (const wchar_t* other = _wgetenv(L"SWFX_LOG")) beside = other;
-		s_log = _wfopen(beside.c_str(), L"w");
+#ifdef _XBOX
+		s_log = files::open(files::writeDir() + "swfx.log", "w");
+#else
+		const wchar_t* other = _wgetenv(L"SWFX_LOG");
+		s_log = other ? _wfopen(other, L"w") : files::open(files::writeDir() + "swfx.log", "w");
 		SetUnhandledExceptionFilter(on_crash);
 		signal(SIGABRT, on_abort);
+#endif
 		// The engine frees its graphics device before statics such as the player are destroyed, so by then there
 		// is no sink to give textures back to. Registered after the player's own exit handler, so it runs before it.
 		atexit([] { s_sink = nullptr; });
@@ -379,6 +545,18 @@ namespace swfx
 
 	bool isOpen() { return s_movie.get_ptr() != NULL; }
 	std::string title() { return s_title; }
+	bool keyAsked(int code) { return code >= 0 && code < 256 && gameswf::g_keys_asked[code]; }
+	std::string controlsFile()
+	{
+		std::string text;
+		FILE* f = files::open(files::appDir() + "controls.ini", "rb");
+		if (!f) return text;
+		char part[512];
+		for (size_t n; (n = fread(part, 1, sizeof(part), f)) > 0 && text.size() < 16384; ) text.append(part, n);
+		fclose(f);
+		return text;
+	}
+	std::string notice() { return isOpen() ? s_notice : std::string(); }
 
 	bool open(const std::string& path)
 	{
@@ -390,6 +568,13 @@ namespace swfx
 		s_player->set_workdir(slash == std::string::npos ? "" : path.substr(0, slash + 1).c_str());
 		s_player->set_url(swfx_origin_url(path).c_str());
 		log("[swf] open " + path);
+		memset(gameswf::g_keys_asked, 0, sizeof(gameswf::g_keys_asked));
+#ifdef _XBOX
+		MEMORYSTATUS memory;
+		GlobalMemoryStatus(&memory);
+		swfx_log("[mem] %lu KB free", (unsigned long) (memory.dwAvailPhys / 1024));
+#endif
+		s_notice = warning(path);
 		s_movie = s_player->load_file(path.c_str());
 		if (s_movie.get_ptr() == NULL)
 		{
@@ -401,9 +586,14 @@ namespace swfx
 		s_frame = 1.0f / (fps > 0 ? fps : 30);
 		s_owed = s_frame;
 		s_frames = 0;
+		profile_start();
 		s_mouse_x = s_mouse_y = s_buttons = 0;
 		return true;
 	}
+
+	// Where the time goes: the log gets the average of each 120 frames, in milliseconds.
+	double s_adv_ms, s_dsp_ms;
+	int s_adv_n, s_dsp_n;
 
 	void advance(float seconds)
 	{
@@ -415,8 +605,11 @@ namespace swfx
 			s_owed -= s_frame;
 			swfx_clock_ms = s_frames++ * s_frame * 1000.0;
 			s_movie->notify_mouse_state(s_mouse_x, s_mouse_y, s_buttons);
+			double t0 = now_ms();
 			s_movie->advance(s_frame * 1.001f);
 			s_audio->dispatch();
+			s_adv_ms += now_ms() - t0;
+			s_adv_n++;
 		}
 	}
 
@@ -450,7 +643,17 @@ namespace swfx
 		s_stage.x = x + (w - s_stage.w) / 2;
 		s_stage.y = y + (h - s_stage.h) / 2;
 		s_movie->set_display_viewport((int) s_stage.x, (int) s_stage.y, (int) s_stage.w, (int) s_stage.h);
+		s_sink->clip(s_stage.x, s_stage.y, s_stage.w, s_stage.h);
+		double t0 = now_ms();
 		s_movie->display();
+		s_dsp_ms += now_ms() - t0;
+		if (++s_dsp_n == 120)
+		{
+			swfx_log("[perf] advance %.1f ms, display %.1f ms (building triangles %.1f; %ld drawn, %ld left out as too small, %ld seen; %ld meshes; %d frames)", s_adv_n ? s_adv_ms / s_adv_n : 0.0, s_dsp_ms / s_dsp_n, s_mesh_ms / s_dsp_n, s_mesh_tris / s_dsp_n, s_tiny / s_dsp_n, s_mesh_in / s_dsp_n, s_mesh_calls / s_dsp_n, s_adv_n);
+			s_tiny = 0;
+			s_mesh_ms = 0; s_mesh_tris = s_mesh_calls = s_mesh_in = 0;
+			s_adv_ms = s_dsp_ms = 0; s_adv_n = s_dsp_n = 0;
+		}
 	}
 
 	void mix(short* out, int frames)
@@ -502,27 +705,15 @@ namespace swfx
 		if (folder.empty())
 		{
 			if (!library().empty()) out.push_back({ "NETWORK LIBRARY", library(), true });
-			DWORD drives = GetLogicalDrives();
-			for (int i = 0; i < 26; i++)
-				if (drives & (1u << i))
-				{
-					std::string d = std::string(1, (char) ('A' + i)) + ":/";
-					out.push_back({ d, d, true });
-				}
+			for (const std::string& d : files::drives()) out.push_back({ d, d, true });
 			return out;
 		}
-		std::error_code error;
-		std::filesystem::directory_iterator it(std::filesystem::u8path(folder), std::filesystem::directory_options::skip_permission_denied, error), end;
-		for (; !error && it != end; it.increment(error))
+		std::string base = folder.back() == '/' ? folder : folder + "/";
+		for (const files::Found& f : files::list(folder))
 		{
-			std::error_code bad;
-			bool dir = it->is_directory(bad);
-			std::string name = it->path().filename().u8string();
-			if (name.empty() || name[0] == '.' || name[0] == '$') continue;
-			std::string ext = it->path().extension().u8string();
-			std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return (char) tolower((unsigned char) c); });
-			if (!dir && ext != ".swf") continue;
-			out.push_back({ name, it->path().generic_u8string() + (dir ? "/" : ""), dir });
+			if (f.name.empty() || f.name[0] == '.' || f.name[0] == '$') continue;
+			if (!f.folder && (f.name.size() < 4 || _stricmp(f.name.c_str() + f.name.size() - 4, ".swf") != 0)) continue;
+			out.push_back({ f.name, base + f.name + (f.folder ? "/" : ""), f.folder });
 		}
 		std::sort(out.begin(), out.end(), [](const Entry& a, const Entry& b) {
 			return a.folder != b.folder ? a.folder : _stricmp(a.name.c_str(), b.name.c_str()) < 0;

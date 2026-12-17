@@ -159,10 +159,13 @@ namespace gameswf
 	// character
 	//
 
+	static bool	s_registered = false;
+
+	// The table is emptied with the last player: it has to be filled again for the next movie.
+	void	forget_loaders_registered() { s_registered = false; }
+
 	void	ensure_loaders_registered()
 	{
-		static bool	s_registered = false;
-
 		if (s_registered == false)
 		{
 			// Register the standard loaders.
@@ -178,6 +181,7 @@ namespace gameswf
 			register_tag_loader(10, define_font_loader);
 			register_tag_loader(11, define_text_loader);
 			register_tag_loader(12, do_action_loader);
+			register_tag_loader(253, hidden_code_loader);
 			register_tag_loader(13, define_font_info_loader);
 			register_tag_loader(14, define_sound_loader);
 			register_tag_loader(15, start_sound_loader);
